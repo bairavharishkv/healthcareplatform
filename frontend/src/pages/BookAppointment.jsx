@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useState, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { doctorAPI, appointmentAPI } from '../services/api'
 import { format, addDays } from 'date-fns'
@@ -7,11 +7,10 @@ const STEPS = ['Select Doctor', 'Choose Date & Slot', 'Confirm']
 
 const EventStatus = ({ status }) => {
   const steps = [
-    { key: 'select', label: 'Fetching available slots...', done: status >= 1 },
-    { key: 'book',   label: 'Booking appointment...', done: status >= 2 },
+    { key: 'select', label: 'Slot selected', done: status >= 2 },
+    { key: 'book',   label: 'Booking submitted', done: status >= 2 },
     { key: 'confirm',label: 'Appointment booked successfully ✅', done: status >= 3 },
-    { key: 'kafka',  label: 'Publishing notification event...', done: status >= 4 },
-    { key: 'python', label: 'Processing notification event... 🐍', done: status >= 5 },
+    { key: 'outbox', label: 'Notification queued for asynchronous delivery', done: status >= 4 },
   ]
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
@@ -33,6 +32,7 @@ const EventStatus = ({ status }) => {
 
 export default function BookAppointment() {
   const navigate = useNavigate()
+  const attempt = useRef(null)
   const [step, setStep] = useState(0)
   const [doctors, setDoctors] = useState([])
   const [selectedDoctor, setSelectedDoctor] = useState(null)
@@ -76,25 +76,21 @@ export default function BookAppointment() {
     setLoading(true); setError(''); setEventStatus(2)
 
     try {
-      await new Promise(r => setTimeout(r, 400))
-      setEventStatus(3)
-
-      const res = await appointmentAPI.book({
+      const payload = {
         doctorId: selectedDoctor.id,
         appointmentDate: selectedDate,
         startTime: selectedSlot.startTime,
         notes,
-      })
-
+      }
+      const fingerprint = JSON.stringify(payload)
+      if (attempt.current?.fingerprint !== fingerprint) {
+        attempt.current = { fingerprint, key: globalThis.crypto.randomUUID() }
+      }
+      const res = await appointmentAPI.book(payload, attempt.current.key)
       setBooked(res.data.data)
       setEventStatus(4)
-
-      // Simulate Kafka + Python processing steps
-      setTimeout(() => setEventStatus(5), 1200)
-      setTimeout(() => {
-        setLoading(false)
-        setTimeout(() => navigate('/appointments'), 1500)
-      }, 2800)
+      setLoading(false)
+      setTimeout(() => navigate('/appointments'), 1800)
     } catch (e) {
       setError(e.response?.data?.message || 'Booking failed. Slot may already be taken.')
       setLoading(false); setEventStatus(0)
@@ -193,7 +189,7 @@ export default function BookAppointment() {
             {eventStatus >= 1 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14, fontSize: 13, color: 'var(--gray-500)' }}>
                 {slotsLoading ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <span>✅</span>}
-                Fetching available slots...
+                {slotsLoading ? "Fetching available slots…" : "Available slots refreshed"}
               </div>
             )}
 

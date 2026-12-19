@@ -32,9 +32,10 @@ public class AppointmentController {
     @Operation(summary = "Book a new appointment")
     public ResponseEntity<ApiResponse<AppointmentResponse>> bookAppointment(
         @AuthenticationPrincipal User user,
+        @RequestHeader(value="Idempotency-Key", required=false) String key,
         @Valid @RequestBody BookingRequest request
     ) {
-        AppointmentResponse response = appointmentService.bookAppointment(user.getId(), request);
+        AppointmentResponse response = appointmentService.bookAppointment(user, request, key);
         return ResponseEntity.status(HttpStatus.CREATED)
             .body(ApiResponse.success(response, "Appointment booked successfully"));
     }
@@ -45,7 +46,7 @@ public class AppointmentController {
         @AuthenticationPrincipal User user,
         @PathVariable UUID appointmentId
     ) {
-        AppointmentResponse response = appointmentService.cancelAppointment(appointmentId, user.getId());
+        AppointmentResponse response = appointmentService.cancelAppointment(appointmentId, user);
         return ResponseEntity.ok(ApiResponse.success(response, "Appointment cancelled successfully"));
     }
 
@@ -54,7 +55,7 @@ public class AppointmentController {
     public ResponseEntity<ApiResponse<List<AppointmentResponse>>> getUserAppointments(
         @AuthenticationPrincipal User user
     ) {
-        List<AppointmentResponse> appointments = appointmentService.getUserAppointments(user.getId());
+        List<AppointmentResponse> appointments = appointmentService.getUserAppointments(user);
         return ResponseEntity.ok(ApiResponse.success(appointments, "Appointments fetched successfully"));
     }
 
@@ -64,7 +65,7 @@ public class AppointmentController {
         @AuthenticationPrincipal User user,
         @PathVariable UUID appointmentId
     ) {
-        AppointmentResponse response = appointmentService.getAppointmentById(appointmentId, user.getId());
+        AppointmentResponse response = appointmentService.getAppointmentById(appointmentId, user);
         return ResponseEntity.ok(ApiResponse.success(response, "Appointment fetched successfully"));
     }
 
@@ -74,7 +75,7 @@ public class AppointmentController {
         @AuthenticationPrincipal User user,
         @PathVariable UUID appointmentId
     ) {
-        List<AppointmentLogResponse> logs = appointmentService.getAppointmentLogs(appointmentId, user.getId());
+        List<AppointmentLogResponse> logs = appointmentService.getAppointmentLogs(appointmentId, user);
         return ResponseEntity.ok(ApiResponse.success(logs, "Appointment logs fetched successfully"));
     }
 
@@ -84,24 +85,25 @@ public class AppointmentController {
         @AuthenticationPrincipal User user,
         @PathVariable UUID appointmentId
     ) {
-        List<NotificationEventResponse> events = appointmentService.getNotificationEvents(appointmentId, user.getId());
+        List<NotificationEventResponse> events = appointmentService.getNotificationEvents(appointmentId, user);
         return ResponseEntity.ok(ApiResponse.success(events, "Notification events fetched"));
     }
 
     @GetMapping("/doctors")
     @Operation(summary = "Get all available doctors")
-    public ResponseEntity<ApiResponse<List<DoctorResponse>>> getAllDoctors() {
-        List<DoctorResponse> doctors = appointmentService.getAllDoctors();
+    public ResponseEntity<ApiResponse<List<DoctorResponse>>> getAllDoctors(@AuthenticationPrincipal User user) {
+        List<DoctorResponse> doctors = appointmentService.getAllDoctors(user);
         return ResponseEntity.ok(ApiResponse.success(doctors, "Doctors fetched successfully"));
     }
 
     @GetMapping("/doctors/{doctorId}/slots")
     @Operation(summary = "Get available time slots for a doctor on a specific date")
     public ResponseEntity<ApiResponse<List<SlotResponse>>> getAvailableSlots(
+        @AuthenticationPrincipal User user,
         @PathVariable UUID doctorId,
         @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date
     ) {
-        List<SlotResponse> slots = appointmentService.getAvailableSlots(doctorId, date);
+        List<SlotResponse> slots = appointmentService.getAvailableSlots(user, doctorId, date);
         return ResponseEntity.ok(ApiResponse.success(slots, "Slots fetched successfully"));
     }
 }

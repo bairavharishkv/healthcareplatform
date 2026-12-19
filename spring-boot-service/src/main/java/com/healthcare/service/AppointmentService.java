@@ -6,272 +6,120 @@ import com.healthcare.event.AppointmentEvent;
 import com.healthcare.exception.*;
 import com.healthcare.repository.*;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.time.LocalDate;
-import java.time.LocalTime;
-import java.time.LocalDateTime;
+import java.time.*;
 import java.util.*;
-import java.util.stream.Collectors;
 
-@Service
-@RequiredArgsConstructor
-@Slf4j
+@Service @RequiredArgsConstructor
 public class AppointmentService {
-
     private final AppointmentRepository appointmentRepository;
     private final DoctorRepository doctorRepository;
-    private final UserRepository userRepository;
     private final AppointmentLogRepository appointmentLogRepository;
     private final NotificationEventRepository notificationEventRepository;
-    private final KafkaProducerService kafkaProducerService;
+    private final EventArchive archive;
+    private final BookingIdempotency idempotency;
+    private final DoctorDirectory directory;
 
     @Transactional
-    public AppointmentResponse bookAppointment(UUID userId, BookingRequest request) {
-        User user = userRepository.findById(userId)
-            .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+    public AppointmentResponse bookAppointment(User user, BookingRequest request, String key) {
+        return idempotency.execute(user.getTenantId(),user.getId(),key,request,()->book(user,request));
+    }
 
-        Doctor doctor = doctorRepository.findById(request.getDoctorId())
-            .orElseThrow(() -> new ResourceNotFoundException("Doctor not found"));
-
-        // Validate date is not in past
-        if (request.getAppointmentDate().isBefore(LocalDate.now())) {
-            throw new BadRequestException("Appointment date cannot be in the past");
-        }
-
-        // Check for duplicate booking (optimistic lock via unique constraint)
-        boolean slotTaken = appointmentRepository
-            .existsByDoctorIdAndAppointmentDateAndStartTimeAndStatusNot(
-                doctor.getId(), request.getAppointmentDate(), request.getStartTime(), "CANCELLED");
-
-        if (slotTaken) {
-            throw new ConflictException("This slot is already booked. Please choose another slot.");
-        }
-
-        // Calculate end time
-        LocalTime endTime = request.getStartTime().plusMinutes(doctor.getSlotDurationMinutes());
-
-        // Create appointment
-        Appointment appointment = Appointment.builder()
-            .user(user)
-            .doctor(doctor)
-            .appointmentDate(request.getAppointmentDate())
-            .startTime(request.getStartTime())
-            .endTime(endTime)
-            .status("BOOKED")
-            .notes(request.getNotes())
-            .build();
-
-        appointment = appointmentRepository.save(appointment);
-
-        // Log the action
-        logAction(appointment, "BOOKED", null, "BOOKED", "Appointment booked successfully", user.getEmail());
-
-        // Save notification event record
-        NotificationEvent notifEvent = NotificationEvent.builder()
-            .appointment(appointment)
-            .eventType("APPOINTMENT_BOOKED")
-            .status("PENDING")
-            .payload(buildEventPayload(appointment, user, doctor))
-            .build();
-        notificationEventRepository.save(notifEvent);
-
-        // Publish Kafka event
-        publishEvent(appointment, user, doctor, "BOOKED");
-
-        log.info("Appointment booked: id={}, user={}, doctor={}, date={}",
-            appointment.getId(), user.getEmail(), doctor.getName(), request.getAppointmentDate());
-
+    private AppointmentResponse book(User user,BookingRequest request) {
+        Doctor doctor=doctor(user,request.getDoctorId());
+        LocalDate date=request.getAppointmentDate();
+        LocalTime start=request.getStartTime();
+        if (!date.isAfter(LocalDate.now())) throw new BadRequestException("Appointment must be in the future");
+        if (!validDay(doctor,date)) throw new BadRequestException("Doctor is not available on this day");
+        int duration=doctor.getSlotDurationMinutes();
+        long minutes=Duration.between(doctor.getStartTime(),start).toMinutes();
+        if (duration<=0 || start.isBefore(doctor.getStartTime()) || start.getSecond()!=0 || start.getNano()!=0
+            || minutes % duration!=0 || !start.isBefore(doctor.getEndTime())
+            || Duration.between(start,doctor.getEndTime()).toMinutes()<duration)
+            throw new BadRequestException("Invalid appointment slot");
+        // Only the database partial unique index decides races; flush before writing FK-linked outbox row.
+        var appointment=appointmentRepository.saveAndFlush(Appointment.builder().tenantId(user.getTenantId())
+            .user(user).doctor(doctor).appointmentDate(date).startTime(start).endTime(start.plusMinutes(duration))
+            .status("BOOKED").notes(request.getNotes()).build());
+        recordEvent(appointment,null,"BOOKED");
         return mapToResponse(appointment);
     }
 
     @Transactional
-    public AppointmentResponse cancelAppointment(UUID appointmentId, UUID userId) {
-        Appointment appointment = appointmentRepository.findById(appointmentId)
-            .orElseThrow(() -> new ResourceNotFoundException("Appointment not found"));
-
-        if (!appointment.getUser().getId().equals(userId)) {
-            throw new ForbiddenException("You can only cancel your own appointments");
-        }
-
-        if ("CANCELLED".equals(appointment.getStatus())) {
-            throw new BadRequestException("Appointment is already cancelled");
-        }
-
-        if ("COMPLETED".equals(appointment.getStatus())) {
-            throw new BadRequestException("Cannot cancel a completed appointment");
-        }
-
-        String oldStatus = appointment.getStatus();
+    public AppointmentResponse cancelAppointment(UUID id,User user) {
+        var appointment=appointmentRepository.lockOwned(id,user.getTenantId(),user.getId())
+            .orElseThrow(()->new ResourceNotFoundException("Appointment not found"));
+        if ("CANCELLED".equals(appointment.getStatus())) return mapToResponse(appointment);
+        if (!"BOOKED".equals(appointment.getStatus()) && !"CONFIRMED".equals(appointment.getStatus()))
+            throw new BadRequestException("Appointment cannot be cancelled");
+        String old=appointment.getStatus();
         appointment.setStatus("CANCELLED");
-        appointment = appointmentRepository.save(appointment);
-
-        logAction(appointment, "CANCELLED", oldStatus, "CANCELLED",
-            "Appointment cancelled by user", appointment.getUser().getEmail());
-
-        // Save notification event
-        NotificationEvent notifEvent = NotificationEvent.builder()
-            .appointment(appointment)
-            .eventType("APPOINTMENT_CANCELLED")
-            .status("PENDING")
-            .payload(buildEventPayload(appointment, appointment.getUser(), appointment.getDoctor()))
-            .build();
-        notificationEventRepository.save(notifEvent);
-
-        // Publish Kafka event
-        publishEvent(appointment, appointment.getUser(), appointment.getDoctor(), "CANCELLED");
-
-        log.info("Appointment cancelled: id={}", appointmentId);
-
+        appointmentRepository.saveAndFlush(appointment);
+        recordEvent(appointment,old,"CANCELLED");
         return mapToResponse(appointment);
     }
 
-    @Transactional(readOnly = true)
-    public List<AppointmentResponse> getUserAppointments(UUID userId) {
-        return appointmentRepository
-            .findByUserIdOrderByAppointmentDateDescStartTimeDesc(userId)
-            .stream()
-            .map(this::mapToResponse)
-            .collect(Collectors.toList());
+    private void recordEvent(Appointment appointment,String old,String type) {
+        var event=AppointmentEvent.create(appointment.getTenantId(),appointment.getId(),type);
+        archive.append(event);
+        appointmentLogRepository.save(AppointmentLog.builder().appointment(appointment).action(type).oldStatus(old)
+            .newStatus(type).message("Appointment "+type.toLowerCase(Locale.ROOT))
+            .performedBy(appointment.getUser().getId().toString()).build());
+        notificationEventRepository.save(NotificationEvent.builder().appointment(appointment).eventId(event.eventId())
+            .eventType("APPOINTMENT_"+type).status("PENDING").payload(Map.of("eventId",event.eventId().toString())).build());
     }
 
-    @Transactional(readOnly = true)
-    public AppointmentResponse getAppointmentById(UUID appointmentId, UUID userId) {
-        Appointment appointment = appointmentRepository.findById(appointmentId)
-            .orElseThrow(() -> new ResourceNotFoundException("Appointment not found"));
-
-        if (!appointment.getUser().getId().equals(userId)) {
-            throw new ForbiddenException("Access denied");
-        }
-
-        return mapToResponse(appointment);
+    private Appointment owned(UUID id,User user) {
+        return appointmentRepository.findByIdAndTenantIdAndUserId(id,user.getTenantId(),user.getId())
+            .orElseThrow(()->new ResourceNotFoundException("Appointment not found"));
     }
-
-    @Transactional(readOnly = true)
-    public List<SlotResponse> getAvailableSlots(UUID doctorId, LocalDate date) {
-        Doctor doctor = doctorRepository.findById(doctorId)
-            .orElseThrow(() -> new ResourceNotFoundException("Doctor not found"));
-
-        List<LocalTime> bookedSlots = appointmentRepository.findBookedSlots(doctorId, date);
-
-        List<SlotResponse> slots = new ArrayList<>();
-        LocalTime current = doctor.getStartTime();
-        LocalTime endTime = doctor.getEndTime();
-
-        while (current.plusMinutes(doctor.getSlotDurationMinutes()).compareTo(endTime) <= 0) {
-            boolean available = !bookedSlots.contains(current);
-            slots.add(SlotResponse.builder()
-                .startTime(current)
-                .endTime(current.plusMinutes(doctor.getSlotDurationMinutes()))
-                .available(available)
-                .build());
-            current = current.plusMinutes(doctor.getSlotDurationMinutes());
+    private Doctor doctor(User user,UUID id) {
+        return doctorRepository.findByIdAndTenantId(id,user.getTenantId())
+            .orElseThrow(()->new ResourceNotFoundException("Doctor not found"));
+    }
+    private boolean validDay(Doctor doctor,LocalDate date) {
+        return Arrays.asList(doctor.getAvailableDays().split(","))
+            .contains(date.getDayOfWeek().name().substring(0,3));
+    }
+    @Transactional(readOnly=true)
+    public List<AppointmentResponse> getUserAppointments(User user) {
+        return appointmentRepository.findByTenantIdAndUserIdOrderByAppointmentDateDescStartTimeDesc(
+            user.getTenantId(),user.getId()).stream().map(this::mapToResponse).toList();
+    }
+    @Transactional(readOnly=true)
+    public AppointmentResponse getAppointmentById(UUID id,User user) { return mapToResponse(owned(id,user)); }
+    @Transactional(readOnly=true)
+    public List<SlotResponse> getAvailableSlots(User user,UUID doctorId,LocalDate date) {
+        Doctor doc=doctor(user,doctorId);
+        if (!date.isAfter(LocalDate.now()) || !validDay(doc,date) || doc.getSlotDurationMinutes()<=0) return List.of();
+        var booked=new HashSet<>(appointmentRepository.findBookedSlots(user.getTenantId(),doctorId,date));
+        List<SlotResponse> slots=new ArrayList<>();
+        for (LocalTime t=doc.getStartTime(); t.isBefore(doc.getEndTime()) &&
+                Duration.between(t,doc.getEndTime()).toMinutes()>=doc.getSlotDurationMinutes();
+                t=t.plusMinutes(doc.getSlotDurationMinutes())) {
+            slots.add(SlotResponse.builder().startTime(t).endTime(t.plusMinutes(doc.getSlotDurationMinutes()))
+                .available(!booked.contains(t)).build());
         }
-
         return slots;
     }
+    @Transactional(readOnly=true)
+    public List<DoctorResponse> getAllDoctors(User user) { return directory.list(user.getTenantId()); }
 
-    @Transactional(readOnly = true)
-    public List<DoctorResponse> getAllDoctors() {
-        return doctorRepository.findAll()
-            .stream()
-            .map(this::mapDoctorToResponse)
-            .collect(Collectors.toList());
+    @Transactional(readOnly=true)
+    public List<AppointmentLogResponse> getAppointmentLogs(UUID id,User user) {
+        owned(id,user);
+        return appointmentLogRepository.findByAppointmentIdOrderByCreatedAtDesc(id).stream().map(log->
+            AppointmentLogResponse.builder().id(log.getId()).action(log.getAction()).oldStatus(log.getOldStatus())
+                .newStatus(log.getNewStatus()).message(log.getMessage()).performedBy(log.getPerformedBy())
+                .createdAt(log.getCreatedAt()).build()).toList();
     }
-
-    @Transactional(readOnly = true)
-    public List<AppointmentLogResponse> getAppointmentLogs(UUID appointmentId, UUID userId) {
-        Appointment appointment = appointmentRepository.findById(appointmentId)
-            .orElseThrow(() -> new ResourceNotFoundException("Appointment not found"));
-
-        if (!appointment.getUser().getId().equals(userId)) {
-            throw new ForbiddenException("Access denied");
-        }
-
-        return appointmentLogRepository.findByAppointmentIdOrderByCreatedAtDesc(appointmentId)
-            .stream()
-            .map(log -> AppointmentLogResponse.builder()
-                .id(log.getId())
-                .action(log.getAction())
-                .oldStatus(log.getOldStatus())
-                .newStatus(log.getNewStatus())
-                .message(log.getMessage())
-                .performedBy(log.getPerformedBy())
-                .createdAt(log.getCreatedAt())
-                .build())
-            .collect(Collectors.toList());
-    }
-
-    @Transactional(readOnly = true)
-    public List<NotificationEventResponse> getNotificationEvents(UUID appointmentId, UUID userId) {
-        Appointment appointment = appointmentRepository.findById(appointmentId)
-            .orElseThrow(() -> new ResourceNotFoundException("Appointment not found"));
-
-        if (!appointment.getUser().getId().equals(userId)) {
-            throw new ForbiddenException("Access denied");
-        }
-
-        return notificationEventRepository.findByAppointmentIdOrderByCreatedAtDesc(appointmentId)
-            .stream()
-            .map(e -> NotificationEventResponse.builder()
-                .id(e.getId())
-                .eventType(e.getEventType())
-                .status(e.getStatus())
-                .processedAt(e.getProcessedAt())
-                .createdAt(e.getCreatedAt())
-                .build())
-            .collect(Collectors.toList());
-    }
-
-    // ===== Private helpers =====
-
-    private void logAction(Appointment appointment, String action, String oldStatus,
-                           String newStatus, String message, String performedBy) {
-        AppointmentLog log = AppointmentLog.builder()
-            .appointment(appointment)
-            .action(action)
-            .oldStatus(oldStatus)
-            .newStatus(newStatus)
-            .message(message)
-            .performedBy(performedBy)
-            .build();
-        appointmentLogRepository.save(log);
-    }
-
-    private void publishEvent(Appointment appointment, User user, Doctor doctor, String eventType) {
-        AppointmentEvent event = AppointmentEvent.builder()
-            .eventId(UUID.randomUUID().toString())
-            .eventType(eventType)
-            .appointmentId(appointment.getId())
-            .userId(user.getId())
-            .userName(user.getName())
-            .userEmail(user.getEmail())
-            .userPhone(user.getPhone())
-            .doctorId(doctor.getId())
-            .doctorName(doctor.getName())
-            .specialization(doctor.getSpecialization())
-            .appointmentDate(appointment.getAppointmentDate())
-            .startTime(appointment.getStartTime())
-            .endTime(appointment.getEndTime())
-            .status(appointment.getStatus())
-            .notes(appointment.getNotes())
-            .timestamp(LocalDateTime.now().toString())
-            .build();
-
-        kafkaProducerService.publishAppointmentEvent(event);
-    }
-
-    private Map<String, Object> buildEventPayload(Appointment appointment, User user, Doctor doctor) {
-        Map<String, Object> payload = new HashMap<>();
-        payload.put("appointmentId", appointment.getId().toString());
-        payload.put("userName", user.getName());
-        payload.put("userEmail", user.getEmail());
-        payload.put("doctorName", doctor.getName());
-        payload.put("appointmentDate", appointment.getAppointmentDate().toString());
-        payload.put("startTime", appointment.getStartTime().toString());
-        return payload;
+    @Transactional(readOnly=true)
+    public List<NotificationEventResponse> getNotificationEvents(UUID id,User user) {
+        owned(id,user);
+        return notificationEventRepository.findByAppointmentIdOrderByCreatedAtDesc(id).stream().map(event->
+            NotificationEventResponse.builder().id(event.getId()).eventType(event.getEventType()).status(event.getStatus())
+                .processedAt(event.getProcessedAt()).createdAt(event.getCreatedAt()).build()).toList();
     }
 
     private AppointmentResponse mapToResponse(Appointment a) {
@@ -293,17 +141,4 @@ public class AppointmentService {
             .build();
     }
 
-    private DoctorResponse mapDoctorToResponse(Doctor d) {
-        return DoctorResponse.builder()
-            .id(d.getId())
-            .name(d.getName())
-            .specialization(d.getSpecialization())
-            .email(d.getEmail())
-            .phone(d.getPhone())
-            .availableDays(d.getAvailableDays())
-            .slotDurationMinutes(d.getSlotDurationMinutes())
-            .startTime(d.getStartTime())
-            .endTime(d.getEndTime())
-            .build();
-    }
 }

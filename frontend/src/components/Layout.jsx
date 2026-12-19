@@ -27,6 +27,7 @@ export default function Layout() {
             <span>🏥</span> HealthCare
           </div>
           <div style={{ fontSize: 12, opacity: 0.7, marginTop: 4 }}>Appointment Platform</div>
+          {user?.tenantId && <div style={{ fontSize: 12, marginTop: 8, fontWeight: 600 }}>{user.tenantId === "demo-alpha" ? "Alpha Health" : user.tenantId === "demo-beta" ? "Beta Health" : user.tenantId}</div>}
         </div>
 
         <nav style={{ flex: 1, padding: '16px 12px' }}>

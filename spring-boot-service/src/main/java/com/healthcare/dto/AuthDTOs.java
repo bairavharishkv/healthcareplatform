@@ -26,6 +26,9 @@ public class AuthDTOs {
         private String password;
 
         private String phone;
+
+        @Pattern(regexp = "[a-z0-9-]{1,64}")
+        private String tenantId;
     }
 
     @Data @NoArgsConstructor @AllArgsConstructor @Builder
@@ -46,5 +49,6 @@ public class AuthDTOs {
         private String name;
         private String email;
         private String role;
+        private String tenantId;
     }
 }

@@ -1,112 +1,101 @@
-version: '3.8'
-
 services:
   postgres:
-    image: postgres:15-bullseye
-    platform: linux/amd64
-    container_name: healthcare-postgres
+    image: postgres:15
     environment:
       POSTGRES_DB: healthcare_db
       POSTGRES_USER: healthcare_user
-      POSTGRES_PASSWORD: healthcare_pass
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-      - ./docker/init.sql:/docker-entrypoint-initdb.d/init.sql
-    networks:
-      - healthcare-network
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-healthcare_pass}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [postgres_data:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U healthcare_user -d healthcare_db"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
-  zookeeper:
-    image: confluentinc/cp-zookeeper:7.4.0
-    platform: linux/amd64
-    container_name: healthcare-zookeeper
-    environment:
-      ZOOKEEPER_CLIENT_PORT: 2181
-      ZOOKEEPER_TICK_TIME: 2000
-    networks:
-      - healthcare-network
+  redis:
+    image: redis:7.4-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   kafka:
-    image: confluentinc/cp-kafka:7.4.0
-    platform: linux/amd64
-    container_name: healthcare-kafka
-    depends_on:
-      - zookeeper
-    ports:
-      - "9092:9092"
+    image: apache/kafka:3.9.1
+    hostname: kafka
+    ports: ["127.0.0.1:9092:9092"]
     environment:
-      KAFKA_BROKER_ID: 1
-      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
-    networks:
-      - healthcare-network
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes: [kafka_data:/var/lib/kafka/data]
     healthcheck:
-      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
-      interval: 15s
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list >/dev/null 2>&1"]
+      interval: 10s
       timeout: 10s
-      retries: 5
+      retries: 20
 
   spring-boot-service:
-    build:
-      context: ./spring-boot-service
-      dockerfile: Dockerfile
-    container_name: healthcare-spring
+    build: ./spring-boot-service
     depends_on:
-      postgres:
-        condition: service_healthy
-      kafka:
-        condition: service_started
-    ports:
-      - "8080:8080"
+      postgres: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    ports: ["127.0.0.1:8080:8080", "127.0.0.1:8081:8081"]
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/healthcare_db
       SPRING_DATASOURCE_USERNAME: healthcare_user
-      SPRING_DATASOURCE_PASSWORD: healthcare_pass
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-healthcare_pass}
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      JWT_SECRET: healthcare-jwt-secret-key-2024-very-long-secret
-      JWT_EXPIRATION: 86400000
-    networks:
-      - healthcare-network
-
-  python-worker:
-    build:
-      context: ./python-worker
-      dockerfile: Dockerfile
-    container_name: healthcare-python-worker
-    depends_on:
-      - kafka
-      - postgres
-    environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      DATABASE_URL: postgresql://healthcare_user:healthcare_pass@postgres:5432/healthcare_db
-    networks:
-      - healthcare-network
+      REDIS_HOST: redis
+      JWT_SECRET: ${JWT_SECRET:?Generate a JWT_SECRET in .env}
+      DEMO_ENROLLMENT: ${DEMO_ENROLLMENT:-true}
+      OTLP_EXPORT_ENABLED: "true"
+      OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+      TRACING_SAMPLE: "1.0"
+      SPRING_KAFKA_ADMIN_FAIL_FAST: "true"
+    restart: on-failure
 
   frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    container_name: healthcare-frontend
-    ports:
-      - "3000:80"
-    depends_on:
-      - spring-boot-service
-    networks:
-      - healthcare-network
+    build: ./frontend
+    ports: ["127.0.0.1:3000:80"]
+    depends_on: [spring-boot-service]
 
-networks:
-  healthcare-network:
-    driver: bridge
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+    depends_on: [spring-boot-service]
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    ports: ["127.0.0.1:3001:3000"]
+    volumes:
+      - ./observability/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./observability/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./observability/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports: ["127.0.0.1:16686:16686"]
 
 volumes:
   postgres_data:
+  kafka_data:

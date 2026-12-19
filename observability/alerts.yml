@@ -1,0 +1,22 @@
+groups:
+  - name: healthcare
+    rules:
+      - alert: OutboxBacklogAge
+        expr: platform_outbox_oldest_seconds > 60
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Unpublished event older than 60 seconds"}
+      - alert: NotificationDeadLetter
+        expr: increase(platform_notification_deadletters_total[5m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Notification event entered the DLT"}
+      - alert: MetricsDatabaseUnavailable
+        expr: platform_outbox_pending < 0
+        for: 30s
+        labels: {severity: warning}
+        annotations: {summary: "Application cannot query durable event metrics"}
+      - alert: HttpServerErrors
+        expr: sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m])) / clamp_min(sum(rate(http_server_requests_seconds_count[5m])), 0.001) > 0.01
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "HTTP 5xx ratio above one percent"}

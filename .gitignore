@@ -1,0 +1,12 @@
+**/target/
+**/node_modules/
+**/dist/
+.env
+*.log
+*.iml
+.idea/
+.DS_Store
+benchmark/results/
+.attach_pid*
+**/__pycache__/
+*.pyc

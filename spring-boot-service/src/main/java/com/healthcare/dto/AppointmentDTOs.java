@@ -17,12 +17,12 @@ public class AppointmentDTOs {
         private UUID doctorId;
 
         @NotNull(message = "Appointment date is required")
-        @Future(message = "Appointment date must be in the future")
         private LocalDate appointmentDate;
 
         @NotNull(message = "Start time is required")
         private LocalTime startTime;
 
+        @Size(max = 2000)
         private String notes;
     }
 

@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 
 export default function Register() {
-  const [form, setForm] = useState({ name: '', email: '', password: '', phone: '' })
+  const [form, setForm] = useState({ name: '', email: '', password: '', phone: '', tenantId: 'demo-alpha' })
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const { register } = useAuth()
@@ -37,6 +37,13 @@ export default function Register() {
         </div>
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="form-group">
+            <label className="form-label">Demo organization</label>
+            <select className="form-input" value={form.tenantId} onChange={set('tenantId')}>
+              <option value="demo-alpha">Alpha Health (demo)</option>
+              <option value="demo-beta">Beta Health (demo)</option>
+            </select>
+          </div>
           <div className="form-group">
             <label className="form-label">Full Name</label>
             <input className="form-input" placeholder="Bairav Harish" value={form.name} onChange={set('name')} required />

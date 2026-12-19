@@ -53,7 +53,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                 }
             }
         } catch (Exception e) {
-            log.error("JWT validation error: {}", e.getMessage());
+            log.debug("Invalid or expired bearer token");
         }
 
         filterChain.doFilter(request, response);

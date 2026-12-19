@@ -30,7 +30,7 @@ const EventTimeline = ({ events }) => {
             </div>
             {e.processedAt && (
               <div style={{ fontSize: 12, color: 'var(--success)', marginTop: 2 }}>
-                ✅ Processed by Python worker: {format(new Date(e.processedAt), 'MMM d, yyyy HH:mm:ss')}
+                ✅ Notification projection updated: {format(new Date(e.processedAt), 'MMM d, yyyy HH:mm:ss')}
               </div>
             )}
           </div>
@@ -197,13 +197,13 @@ export default function AppointmentDetail() {
             <div style={{ marginBottom: 16 }}>
               <h3 style={{ fontSize: 15, fontWeight: 600 }}>📡 Event-Driven Processing Status</h3>
               <p style={{ fontSize: 13, color: 'var(--gray-500)', marginTop: 4 }}>
-                Events published to Kafka and processed by the Python notification worker.
+                Events published to Kafka and processed by the notification consumer.
               </p>
             </div>
 
             {/* Legend */}
             <div style={{ display: 'flex', gap: 16, marginBottom: 16, fontSize: 12 }}>
-              {[['pending', '#D97706', 'Queued in Kafka'], ['processed', '#16A34A', 'Processed by Python'], ['failed', '#DC2626', 'Processing failed']].map(([s, c, l]) => (
+              {[['pending', '#D97706', 'Queued for delivery'], ['processed', '#16A34A', 'Processed'], ['failed', '#DC2626', 'Processing failed']].map(([s, c, l]) => (
                 <div key={s} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <div style={{ width: 8, height: 8, borderRadius: '50%', background: c }} />
                   <span style={{ color: 'var(--gray-500)' }}>{l}</span>

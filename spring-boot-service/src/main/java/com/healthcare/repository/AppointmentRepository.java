@@ -1,32 +1,20 @@
 package com.healthcare.repository;
 
 import com.healthcare.entity.Appointment;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
-import org.springframework.stereotype.Repository;
+import java.time.*;
+import java.util.*;
 
-import java.time.LocalDate;
-import java.time.LocalTime;
-import java.util.List;
-import java.util.UUID;
-
-@Repository
 public interface AppointmentRepository extends JpaRepository<Appointment, UUID> {
+    List<Appointment> findByTenantIdAndUserIdOrderByAppointmentDateDescStartTimeDesc(String tenantId, UUID userId);
+    Optional<Appointment> findByIdAndTenantIdAndUserId(UUID id, String tenantId, UUID userId);
 
-    List<Appointment> findByUserIdOrderByAppointmentDateDescStartTimeDesc(UUID userId);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from Appointment a where a.id=:id and a.tenantId=:tenant and a.user.id=:userId")
+    Optional<Appointment> lockOwned(@Param("id") UUID id, @Param("tenant") String tenant, @Param("userId") UUID userId);
 
-    List<Appointment> findByDoctorIdAndAppointmentDateAndStatus(
-        UUID doctorId, LocalDate date, String status);
-
-    boolean existsByDoctorIdAndAppointmentDateAndStartTimeAndStatusNot(
-        UUID doctorId, LocalDate date, LocalTime startTime, String status);
-
-    @Query("SELECT a FROM Appointment a WHERE a.user.id = :userId AND a.status = :status " +
-           "ORDER BY a.appointmentDate DESC, a.startTime DESC")
-    List<Appointment> findByUserIdAndStatus(@Param("userId") UUID userId, @Param("status") String status);
-
-    @Query("SELECT a.startTime FROM Appointment a WHERE a.doctor.id = :doctorId " +
-           "AND a.appointmentDate = :date AND a.status != 'CANCELLED'")
-    List<LocalTime> findBookedSlots(@Param("doctorId") UUID doctorId, @Param("date") LocalDate date);
+    @Query("select a.startTime from Appointment a where a.tenantId=:tenant and a.doctor.id=:doctor and a.appointmentDate=:day and a.status <> 'CANCELLED'")
+    List<LocalTime> findBookedSlots(@Param("tenant") String tenant, @Param("doctor") UUID doctor, @Param("day") LocalDate day);
 }

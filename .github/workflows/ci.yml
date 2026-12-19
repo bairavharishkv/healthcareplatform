@@ -1,0 +1,33 @@
+name: Enterprise platform CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: spring-boot-service/pom.xml
+      - run: mvn -B -ntp verify
+        working-directory: spring-boot-service
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-test-reports
+          path: spring-boot-service/target/surefire-reports
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci && npm run build
+        working-directory: frontend

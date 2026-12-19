@@ -1,0 +1,206 @@
+# Local demonstration infrastructure; single broker/database, not a HA production topology.
+apiVersion: v1
+kind: Namespace
+metadata: {name: healthcare}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: healthcare}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: postgres, namespace: healthcare}
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:15
+          ports: [{containerPort: 5432}]
+          env:
+            - {name: POSTGRES_DB, value: healthcare_db}
+            - {name: POSTGRES_USER, value: healthcare_user}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: platform-secrets, key: postgres-password}}
+          readinessProbe:
+            exec: {command: ["pg_isready","-U","healthcare_user","-d","healthcare_db"]}
+            initialDelaySeconds: 5
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 2Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis, namespace: healthcare}
+spec:
+  selector: {app: redis}
+  ports: [{port: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis, namespace: healthcare}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.4-alpine
+          ports: [{containerPort: 6379}]
+          readinessProbe:
+            exec: {command: ["redis-cli","ping"]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: kafka, namespace: healthcare}
+spec:
+  selector: {app: kafka}
+  ports: [{name: broker, port: 9092}, {name: controller, port: 9093}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: kafka, namespace: healthcare}
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector: {matchLabels: {app: kafka}}
+  template:
+    metadata: {labels: {app: kafka}}
+    spec:
+      securityContext: {fsGroup: 1000}
+      containers:
+        - name: kafka
+          image: apache/kafka:3.9.1
+          ports: [{containerPort: 9092}, {containerPort: 9093}]
+          env:
+            - {name: CLUSTER_ID, value: "MkU3OEVBNTcwNTJENDM2Qk"}
+            - {name: KAFKA_NODE_ID, value: "1"}
+            - {name: KAFKA_PROCESS_ROLES, value: "broker,controller"}
+            - {name: KAFKA_LISTENERS, value: "PLAINTEXT://:9092,CONTROLLER://:9093"}
+            - {name: KAFKA_ADVERTISED_LISTENERS, value: "PLAINTEXT://kafka:9092"}
+            - {name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@localhost:9093"}
+            - {name: KAFKA_CONTROLLER_LISTENER_NAMES, value: "CONTROLLER"}
+            - {name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT"}
+            - {name: KAFKA_INTER_BROKER_LISTENER_NAME, value: "PLAINTEXT"}
+            - {name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1"}
+            - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false"}
+            - {name: KAFKA_LOG_DIRS, value: "/var/lib/kafka/data"}
+          readinessProbe:
+            exec: {command: ["/opt/kafka/bin/kafka-topics.sh","--bootstrap-server","localhost:9092","--list"]}
+            initialDelaySeconds: 15
+            timeoutSeconds: 10
+          volumeMounts: [{name: data, mountPath: /var/lib/kafka/data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 2Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: spring-boot-service, namespace: healthcare}
+spec:
+  selector: {app: healthcare-api}
+  ports: [{name: http, port: 8080}, {name: management, port: 8081}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: healthcare-api, namespace: healthcare}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: healthcare-api}}
+  template:
+    metadata:
+      labels: {app: healthcare-api}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/path: /actuator/prometheus, prometheus.io/port: "8081"}
+    spec:
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: api
+          image: healthcare-api:enterprise
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8080}, {containerPort: 8081}]
+          env:
+            - {name: SPRING_DATASOURCE_URL, value: "jdbc:postgresql://postgres:5432/healthcare_db"}
+            - {name: SPRING_DATASOURCE_USERNAME, value: healthcare_user}
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom: {secretKeyRef: {name: platform-secrets, key: postgres-password}}
+            - name: JWT_SECRET
+              valueFrom: {secretKeyRef: {name: platform-secrets, key: jwt-secret}}
+            - {name: SPRING_KAFKA_BOOTSTRAP_SERVERS, value: "kafka:9092"}
+            - {name: REDIS_HOST, value: redis}
+            - {name: DEMO_ENROLLMENT, value: "true"}
+            - {name: SPRING_KAFKA_ADMIN_FAIL_FAST, value: "true"}
+            - {name: PLATFORM_CONSUMER_CONCURRENCY, value: "2"}
+            - {name: SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE, value: "12"}
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: 8081}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /actuator/health/readiness, port: 8081}
+          livenessProbe:
+            httpGet: {path: /actuator/health/liveness, port: 8081}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: healthcare-api, namespace: healthcare}
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app: healthcare-api}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: healthcare-api, namespace: healthcare}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: healthcare-api}
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: frontend, namespace: healthcare}
+spec:
+  selector: {app: frontend}
+  ports: [{port: 80}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: frontend, namespace: healthcare}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: frontend}}
+  template:
+    metadata: {labels: {app: frontend}}
+    spec:
+      containers:
+        - name: frontend
+          image: healthcare-frontend:enterprise
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 80}]

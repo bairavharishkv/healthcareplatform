@@ -1,7 +1,8 @@
 package com.healthcare.security;
 
 import io.jsonwebtoken.*;
-import io.jsonwebtoken.io.Decoders;
+import com.healthcare.entity.User;
+import java.nio.charset.StandardCharsets;
 import io.jsonwebtoken.security.Keys;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -10,7 +11,6 @@ import org.springframework.stereotype.Component;
 
 import javax.crypto.SecretKey;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -24,19 +24,17 @@ public class JwtUtil {
     @Value("${jwt.expiration}")
     private long expiration;
 
+    @jakarta.annotation.PostConstruct
+    void validateSecret() { getSigningKey(); }
+
     private SecretKey getSigningKey() {
-        byte[] keyBytes = secret.getBytes();
-        // Pad if needed
-        if (keyBytes.length < 32) {
-            byte[] paddedKey = new byte[32];
-            System.arraycopy(keyBytes, 0, paddedKey, 0, keyBytes.length);
-            return Keys.hmacShaKeyFor(paddedKey);
-        }
+        byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
+        if (keyBytes.length < 32) throw new IllegalStateException("JWT signing key must be at least 32 bytes");
         return Keys.hmacShaKeyFor(keyBytes);
     }
 
     public String generateToken(UserDetails userDetails) {
-        return generateToken(new HashMap<>(), userDetails);
+        return generateToken(Map.of("tenantId", ((User) userDetails).getTenantId()), userDetails);
     }
 
     public String generateToken(Map<String, Object> extraClaims, UserDetails userDetails) {
@@ -51,7 +49,9 @@ public class JwtUtil {
 
     public boolean isTokenValid(String token, UserDetails userDetails) {
         final String username = extractUsername(token);
-        return username.equals(userDetails.getUsername()) && !isTokenExpired(token);
+        return username.equals(userDetails.getUsername()) && userDetails instanceof User user
+            && user.getTenantId().equals(extractClaim(token, c -> c.get("tenantId", String.class)))
+            && !isTokenExpired(token);
     }
 
     public String extractUsername(String token) {

@@ -39,7 +39,7 @@ export const doctorAPI = {
 
 // Appointments
 export const appointmentAPI = {
-  book: (data) => api.post('/appointments', data),
+  book: (data, key) => api.post('/appointments', data, { headers: { 'Idempotency-Key': key } }),
   cancel: (id) => api.delete(`/appointments/${id}`),
   getAll: () => api.get('/appointments'),
   getById: (id) => api.get(`/appointments/${id}`),

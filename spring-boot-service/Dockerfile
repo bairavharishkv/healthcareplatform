@@ -1,12 +1,13 @@
-FROM --platform=$BUILDPLATFORM maven:3.9.5-eclipse-temurin-17-focal AS builder
+FROM maven:3.9.9-eclipse-temurin-21 AS builder
 WORKDIR /app
 COPY pom.xml .
-RUN mvn dependency:go-offline -B
 COPY src ./src
-RUN mvn clean package -DskipTests -B
+RUN mvn -B -ntp clean package -DskipTests
 
-FROM eclipse-temurin:17-jre-focal
+FROM eclipse-temurin:21-jre
 WORKDIR /app
-COPY --from=builder /app/target/*.jar app.jar
-EXPOSE 8080
-ENTRYPOINT ["java", "-jar", "-Dspring.profiles.active=prod", "app.jar"]
+RUN groupadd --system app && useradd --system --gid app app
+COPY --from=builder /app/target/healthcare-platform-*.jar app.jar
+USER app
+EXPOSE 8080 8081
+ENTRYPOINT ["java","-jar","app.jar"]
